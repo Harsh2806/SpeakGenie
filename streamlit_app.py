@@ -27,7 +27,7 @@ st.set_page_config(
     initial_sidebar_state="collapsed"
 )
 
-# Custom CSS for dark theme (simplified)
+# Custom CSS for dark theme (simplified and autoplay-focused)
 st.markdown("""
 <style>
     .stApp {
@@ -120,24 +120,48 @@ st.markdown("""
     }
     
     .autoplay-container {
-        background: rgba(50,205,50,0.1);
-        border: 1px solid rgba(50,205,50,0.3);
-        border-radius: 8px;
-        padding: 1rem;
-        margin: 1rem 0;
+        background: linear-gradient(135deg, rgba(50,205,50,0.15), rgba(75,0,130,0.15));
+        border: 2px solid rgba(50,205,50,0.6);
+        border-radius: 15px;
+        padding: 2rem;
+        margin: 1.5rem 0;
         text-align: center;
+        box-shadow: 0 8px 16px rgba(0,0,0,0.2);
+        animation: glow 2s ease-in-out infinite alternate;
+    }
+    
+    @keyframes glow {
+        from { box-shadow: 0 8px 16px rgba(0,0,0,0.2), 0 0 20px rgba(50,205,50,0.3); }
+        to { box-shadow: 0 8px 16px rgba(0,0,0,0.2), 0 0 30px rgba(50,205,50,0.5); }
     }
     
     .audio-status {
         font-weight: bold;
         color: #32CD32;
-        margin-bottom: 0.5rem;
+        margin-bottom: 1rem;
+        font-size: 1.3rem;
+        text-shadow: 0 0 10px rgba(50,205,50,0.5);
     }
     
-    /* Hide default Streamlit audio controls initially */
+    .genie-says {
+        font-size: 1.1rem;
+        color: #ffffff;
+        background: rgba(255,255,255,0.1);
+        padding: 1rem;
+        border-radius: 10px;
+        margin: 1rem 0;
+        border-left: 4px solid #32CD32;
+        text-align: center;
+        font-style: italic;
+    }
+    
+    /* Hide any manual audio controls */
     .stAudio {
-        opacity: 0.8;
-        transition: opacity 0.3s ease;
+        display: none !important;
+    }
+    
+    audio[controls] {
+        display: none !important;
     }
 </style>
 """, unsafe_allow_html=True)
@@ -157,14 +181,10 @@ if 'conversation_context' not in st.session_state:
     st.session_state.conversation_context = ""
 if 'is_initialized' not in st.session_state:
     st.session_state.is_initialized = False
-if 'latest_audio' not in st.session_state:
-    st.session_state.latest_audio = None
-if 'latest_audio_text' not in st.session_state:
-    st.session_state.latest_audio_text = ""
-if 'audio_play_count' not in st.session_state:
-    st.session_state.audio_play_count = 0
 if 'user_interacted' not in st.session_state:
     st.session_state.user_interacted = False
+if 'audio_enabled' not in st.session_state:
+    st.session_state.audio_enabled = False
 
 # API Keys validation
 ASSEMBLYAI_API_KEY = os.getenv("ASSEMBLYAI_API_KEY")
@@ -212,151 +232,132 @@ ROLEPLAY_SCENARIOS = {
     ]
 }
 
-def init_audio():
-    """Initialize audio system with better browser compatibility"""
-    try:
-        if not st.session_state.is_initialized:
-            # Initialize pygame mixer with optimized settings
-            try:
-                pygame.mixer.quit()
-                pygame.mixer.pre_init(
-                    frequency=22050,
-                    size=-16,
-                    channels=1,
-                    buffer=512
-                )
-                pygame.mixer.init()
-                pygame_success = True
-            except Exception as e:
-                pygame_success = False
-                st.warning(f"Pygame audio unavailable: {e}")
-            
-            st.session_state.is_initialized = True
-            
-            if pygame_success:
-                st.success("🔊 Audio system ready!")
-            else:
-                st.info("🔊 Audio ready (browser-only mode)")
-            
-        return True
-    except Exception as e:
-        st.warning(f"Audio initialization issue: {e}")
-        st.session_state.is_initialized = True  # Continue anyway
-        return True
-
-def enable_user_interaction():
-    """Enable user interaction for autoplay"""
+def enable_audio():
+    """Enable audio system for the session"""
     st.session_state.user_interacted = True
+    st.session_state.audio_enabled = True
 
-def create_enhanced_autoplay_audio(audio_data, text, play_immediately=True):
-    """Create enhanced autoplay audio with multiple fallback methods"""
+def create_autoplay_audio(audio_data, text):
+    """Create audio that plays automatically without any manual controls"""
     audio_b64 = base64.b64encode(audio_data).decode()
-    unique_id = f"audio_{uuid.uuid4().hex[:8]}"
+    unique_id = f"autoplay_{int(time.time() * 1000)}"
     
     # Show what Genie is saying
-    st.markdown("**🎵 Genie says:**")
-    st.markdown(f"*\"{text}\"*")
+    st.markdown(f'<div class="genie-says">🧞‍♂️ Genie says: "{text}"</div>', unsafe_allow_html=True)
     
-    if play_immediately and st.session_state.user_interacted:
-        # Container for autoplay status
-        autoplay_container = st.empty()
+    # Create autoplay container with enhanced autoplay
+    st.markdown(f"""
+    <div class="autoplay-container" id="container_{unique_id}">
+        <div class="audio-status" id="status_{unique_id}">
+            🎵 Playing automatically...
+        </div>
         
-        with autoplay_container.container():
-            st.markdown(f"""
-            <div class="autoplay-container">
-                <div class="audio-status" id="status_{unique_id}">
-                    🎵 Playing automatically...
-                </div>
-            </div>
-            """, unsafe_allow_html=True)
+        <!-- Multiple autoplay audio elements for better browser compatibility -->
+        <audio id="audio1_{unique_id}" autoplay preload="auto" style="display: none;">
+            <source src="data:audio/mp3;base64,{audio_b64}" type="audio/mp3">
+        </audio>
         
-        # Enhanced JavaScript autoplay
-        st.markdown(f"""
-        <script>
-        (function() {{
-            const audioData = '{audio_b64}';
-            const statusElement = document.getElementById('status_{unique_id}');
-            
-            function playAudio() {{
-                try {{
-                    // Method 1: Direct Audio object
-                    const audio = new Audio('data:audio/mp3;base64,' + audioData);
-                    audio.volume = 0.8;
-                    audio.preload = 'auto';
-                    
-                    // Handle successful play
-                    const playPromise = audio.play();
-                    if (playPromise !== undefined) {{
-                        playPromise.then(function() {{
-                            if (statusElement) {{
-                                statusElement.innerHTML = '🎵 ✅ Playing now!';
-                                statusElement.style.color = '#32CD32';
-                            }}
-                            
-                            // Hide status after audio ends
-                            audio.addEventListener('ended', function() {{
-                                setTimeout(() => {{
-                                    if (statusElement && statusElement.parentElement) {{
-                                        statusElement.parentElement.style.display = 'none';
-                                    }}
-                                }}, 1000);
-                            }});
-                            
-                        }}).catch(function(error) {{
-                            console.log('Autoplay blocked:', error);
-                            fallbackToStreamlitAudio();
-                        }});
-                    }} else {{
-                        fallbackToStreamlitAudio();
-                    }}
-                    
-                }} catch (error) {{
-                    console.log('Audio creation failed:', error);
-                    fallbackToStreamlitAudio();
+        <audio id="audio2_{unique_id}" autoplay preload="auto" style="display: none;">
+            <source src="data:audio/wav;base64,{audio_b64}" type="audio/wav">
+        </audio>
+        
+        <audio id="audio3_{unique_id}" autoplay preload="auto" style="display: none;">
+            <source src="data:audio/mpeg;base64,{audio_b64}" type="audio/mpeg">
+        </audio>
+    </div>
+    
+    <script>
+    (function() {{
+        const audio1 = document.getElementById('audio1_{unique_id}');
+        const audio2 = document.getElementById('audio2_{unique_id}');
+        const audio3 = document.getElementById('audio3_{unique_id}');
+        const status = document.getElementById('status_{unique_id}');
+        const container = document.getElementById('container_{unique_id}');
+        
+        let isPlaying = false;
+        
+        function updateStatus(message, color = '#32CD32') {{
+            if (status) {{
+                status.innerHTML = message;
+                status.style.color = color;
+            }}
+        }}
+        
+        function handlePlaySuccess() {{
+            if (!isPlaying) {{
+                isPlaying = true;
+                updateStatus('🎵 ✅ Playing now!', '#32CD32');
+                if (container) {{
+                    container.style.borderColor = 'rgba(50,205,50,0.8)';
                 }}
             }}
-            
-            function fallbackToStreamlitAudio() {{
-                if (statusElement) {{
-                    statusElement.innerHTML = '🎵 Use controls below to play';
-                    statusElement.style.color = '#FFA500';
-                }}
-                
-                // Try to trigger Streamlit audio
+        }}
+        
+        function handlePlayError() {{
+            updateStatus('🎵 ⚡ Audio ready!', '#FFA500');
+            if (container) {{
+                container.style.borderColor = 'rgba(255,165,0,0.6)';
+            }}
+        }}
+        
+        function handleAudioEnd() {{
+            updateStatus('🎵 ✅ Finished!', '#888');
+            if (container) {{
+                container.style.borderColor = 'rgba(50,205,50,0.3)';
                 setTimeout(() => {{
-                    const audioElements = document.querySelectorAll('audio');
-                    if (audioElements.length > 0) {{
-                        const latestAudio = audioElements[audioElements.length - 1];
-                        latestAudio.volume = 0.8;
-                        latestAudio.play().catch(e => {{
-                            console.log('Streamlit audio also blocked:', e);
+                    container.style.opacity = '0.8';
+                    container.style.transform = 'scale(0.98)';
+                    container.style.transition = 'all 0.5s ease';
+                }}, 1500);
+            }}
+        }}
+        
+        // Try playing with multiple audio elements
+        function tryPlay(audio, name) {{
+            if (audio) {{
+                audio.volume = 0.8;
+                
+                audio.addEventListener('loadeddata', function() {{
+                    const playPromise = audio.play();
+                    
+                    if (playPromise !== undefined) {{
+                        playPromise.then(handlePlaySuccess).catch(() => {{
+                            console.log(`Audio ${name} autoplay blocked`);
                         }});
                     }}
-                }}, 100);
+                }});
+                
+                audio.addEventListener('play', handlePlaySuccess);
+                audio.addEventListener('ended', handleAudioEnd);
+                audio.addEventListener('error', handlePlayError);
             }}
-            
-            // Try playing immediately
-            playAudio();
-            
-        }})();
-        </script>
-        """, unsafe_allow_html=True)
+        }}
         
-        # Small delay then hide the autoplay container and show regular audio
-        time.sleep(0.5)
-        autoplay_container.empty()
-    
-    # Always show Streamlit audio controls as fallback
-    st.audio(audio_data, format='audio/mp3')
-    
-    # Store for repeat functionality
-    st.session_state.latest_audio = audio_data
-    st.session_state.latest_audio_text = text
+        // Try all audio elements
+        tryPlay(audio1, '1');
+        tryPlay(audio2, '2');
+        tryPlay(audio3, '3');
+        
+        // Force play attempt after small delay
+        setTimeout(() => {{
+            if (!isPlaying) {{
+                [audio1, audio2, audio3].forEach((audio) => {{
+                    if (audio) {{
+                        try {{
+                            audio.play().then(handlePlaySuccess).catch(() => {{}});
+                        }} catch (e) {{}}
+                    }}
+                }});
+            }}
+        }}, 100);
+        
+    }})();
+    </script>
+    """, unsafe_allow_html=True)
 
 def record_audio():
     """Record audio from microphone"""
-    # Mark user interaction
-    enable_user_interaction()
+    enable_audio()  # Enable audio on interaction
     
     try:
         fs = 16000
@@ -589,8 +590,8 @@ def translate_to_local(text, target_lang):
         st.error(f"❌ Translation error: {e}")
         return text
 
-def speak_with_immediate_autoplay(text, language="en"):
-    """Generate TTS and play immediately with enhanced autoplay"""
+def speak_with_autoplay(text, language="en"):
+    """Generate TTS and play automatically without any manual controls"""
     try:
         # Generate TTS audio
         with st.spinner("🎵 Generating speech..."):
@@ -600,10 +601,10 @@ def speak_with_immediate_autoplay(text, language="en"):
             audio_buffer.seek(0)
             audio_data = audio_buffer.getvalue()
         
-        # Use enhanced autoplay
-        create_enhanced_autoplay_audio(audio_data, text, play_immediately=True)
+        # Use autoplay-only audio
+        create_autoplay_audio(audio_data, text)
         
-        st.success("✅ Audio ready and playing!")
+        st.success("✅ Audio is playing automatically!")
         
     except Exception as e:
         st.error(f"❌ TTS Error: {e}")
@@ -612,14 +613,14 @@ def speak_with_immediate_autoplay(text, language="en"):
         if language != "en":
             try:
                 st.warning("🔄 Trying English fallback...")
-                speak_with_immediate_autoplay(text, "en")
+                speak_with_autoplay(text, "en")
             except:
                 st.error("❌ All audio methods failed")
 
 def main():
     # Header
     st.markdown('<h1 class="main-header">🧞‍♂️ SpeakGenie</h1>', unsafe_allow_html=True)
-    st.markdown('<p class="sub-header">Your Magical Voice English Tutor</p>', unsafe_allow_html=True)
+    st.markdown('<p class="sub-header">Your Magical Voice English Tutor - Autoplay Only</p>', unsafe_allow_html=True)
     
     # Check API keys
     if not ASSEMBLYAI_API_KEY or not GROQ_API_KEY:
@@ -627,14 +628,11 @@ def main():
         st.info("Please create a .env file with:\nASSEMBLYAI_API_KEY=your_key_here\nGROQ_API_KEY=your_key_here")
         return
     
-    # Initialize audio (non-blocking)
-    init_audio()
-    
-    # User interaction enabler (invisible button)
-    if st.button("🎬 Enable Auto-Play", help="Click once to enable automatic audio playback"):
-        enable_user_interaction()
-        st.success("✅ Auto-play enabled! Audio will now play automatically.")
-        st.balloons()
+    # Audio status indicator
+    if not st.session_state.audio_enabled:
+        st.info("🎵 **Audio will start automatically after your first recording!**")
+    else:
+        st.success("✅ **Auto-play audio is enabled!**")
     
     # Setup section
     with st.container():
@@ -683,7 +681,7 @@ def main():
             
             # Start roleplay button
             if st.button("🎭 Start Roleplay Session"):
-                enable_user_interaction()  # Enable interaction
+                enable_audio()  # Enable audio
                 st.session_state.roleplay_step = 0
                 st.session_state.conversation_history = []
                 
@@ -696,24 +694,20 @@ def main():
                 # Add to conversation history
                 st.session_state.conversation_history.append(("genie", first_prompt))
                 
-                # Speak the opening with immediate autoplay
+                # Speak the opening with autoplay
                 tts_lang_map = {
                     "hi": "hi", "mr": "mr", "gu": "gu", "ta": "ta",
                     "bn": "bn", "te": "te", "kn": "kn", "en-in": "en"
                 }
                 tts_lang = tts_lang_map.get(st.session_state.output_language, "en")
-                speak_with_immediate_autoplay(first_prompt, tts_lang)
+                speak_with_autoplay(first_prompt, tts_lang)
                 
                 st.session_state.roleplay_step = 1
                 st.success(f"🎭 {st.session_state.roleplay_scenario.title()} roleplay started!")
+                
+                return
         
         st.markdown('</div>', unsafe_allow_html=True)
-    
-    # Show interaction status
-    if not st.session_state.user_interacted:
-        st.info("💡 **Tip:** Click '🎬 Enable Auto-Play' above for automatic audio playback!")
-    else:
-        st.success("✅ Auto-play is enabled! Audio will play automatically.")
     
     # Conversation section
     st.subheader("💬 Conversation")
@@ -754,7 +748,7 @@ def main():
                             "bn": "bn", "te": "te", "kn": "kn", "en-in": "en"
                         }
                         tts_lang = tts_lang_map.get(st.session_state.output_language, "en")
-                        speak_with_immediate_autoplay(goodbye_msg, tts_lang)
+                        speak_with_autoplay(goodbye_msg, tts_lang)
                         
                         st.success("👋 Session ended! Thanks for practicing with Genie!")
                         st.balloons()
@@ -781,42 +775,28 @@ def main():
                     # Add genie response to history
                     st.session_state.conversation_history.append(("genie", response))
                     
-                    # Speak response with immediate autoplay
+                    # Speak response with autoplay
                     tts_lang_map = {
                         "hi": "hi", "mr": "mr", "gu": "gu", "ta": "ta",
                         "bn": "bn", "te": "te", "kn": "kn", "en-in": "en"
                     }
                     tts_lang = tts_lang_map.get(st.session_state.output_language, "en")
-                    speak_with_immediate_autoplay(response, tts_lang)
+                    speak_with_autoplay(response, tts_lang)
                     
                     # Update context
                     st.session_state.conversation_context = f"Previous: Child said '{user_text}', I replied '{response}'"
                     
-                    # Refresh the page to show new messages
+                    # Rerun to show updated conversation
                     st.rerun()
     
     # Additional controls section
     st.markdown("---")
     col1, col2, col3 = st.columns(3)
     
-    # Repeat audio button
-    with col1:
-        if st.session_state.latest_audio:
-            if st.button("🔊 Repeat Last Response", help="Play Genie's last response again"):
-                enable_user_interaction()  # Enable interaction
-                st.markdown(f"🔊 **Repeating:** {st.session_state.latest_audio_text}")
-                
-                # Use enhanced autoplay for repeat
-                create_enhanced_autoplay_audio(
-                    st.session_state.latest_audio, 
-                    st.session_state.latest_audio_text, 
-                    play_immediately=True
-                )
-    
     # Voice test button
-    with col2:
+    with col1:
         if st.button("🎵 Test Voice", help="Test the audio system"):
-            enable_user_interaction()  # Enable interaction
+            enable_audio()  # Enable audio
             test_message = "Hello! This is Genie testing the audio system. Can you hear me clearly?"
             
             if st.session_state.output_language != "en-in":
@@ -827,10 +807,10 @@ def main():
                 "bn": "bn", "te": "te", "kn": "kn", "en-in": "en"
             }
             tts_lang = tts_lang_map.get(st.session_state.output_language, "en")
-            speak_with_immediate_autoplay(test_message, tts_lang)
+            speak_with_autoplay(test_message, tts_lang)
     
     # Clear conversation button
-    with col3:
+    with col2:
         if st.session_state.conversation_history:
             if st.button("🗑️ Clear Chat", help="Clear the conversation history"):
                 st.session_state.conversation_history = []
@@ -839,37 +819,81 @@ def main():
                 st.success("🧹 Conversation cleared!")
                 st.rerun()
     
-    # Enhanced auto-play tips
-    if st.session_state.conversation_history:
-        with st.expander("🔧 Audio Troubleshooting"):
+    # Quick start button
+    with col3:
+        if st.button("🚀 Quick Start Chat", help="Start a quick chat session"):
+            enable_audio()  # Enable audio
+            welcome_message = "Hi there! I'm Genie, your English tutor. What would you like to learn today?"
+            
+            if st.session_state.output_language != "en-in":
+                welcome_message = translate_to_local(welcome_message, st.session_state.output_language)
+            
+            st.session_state.conversation_history.append(("genie", welcome_message))
+            st.session_state.current_mode = "chat"
+            
+            tts_lang_map = {
+                "hi": "hi", "mr": "mr", "gu": "gu", "ta": "ta",
+                "bn": "bn", "te": "te", "kn": "kn", "en-in": "en"
+            }
+            tts_lang = tts_lang_map.get(st.session_state.output_language, "en")
+            speak_with_autoplay(welcome_message, tts_lang)
+            
+            st.success("🎉 Chat session started!")
+    
+    # Enhanced autoplay tips
+    if st.session_state.conversation_history or st.session_state.audio_enabled:
+        with st.expander("🔧 Autoplay Audio Information"):
             st.markdown("""
-            **For the best autoplay experience:**
+            **🎵 Autoplay-Only Audio System:**
             
-            1. **First time:** Click "🎬 Enable Auto-Play" button at the top
-            2. **Chrome/Edge:** Audio should now play automatically
-            3. **Firefox:** May need to allow autoplay in browser settings
-            4. **Safari:** Check Preferences → Websites → Auto-Play
-            5. **Mobile:** May require one tap to enable autoplay
+            ✅ **What's Different:**
+            - Audio plays **automatically** without any manual controls
+            - No pause, stop, or replay buttons - pure autoplay experience
+            - Multiple audio formats for maximum browser compatibility
+            - Enhanced autoplay techniques for better success rate
             
-            **If autoplay still doesn't work:**
-            - Use the ▶️ button on the audio player below
-            - Click "🔊 Repeat Last Response" to hear again
-            - Try the "🎵 Test Voice" button
-            - Refresh the page and try again
+            ✅ **How It Works:**
+            1. **First Interaction:** Click any button to enable autoplay
+            2. **Automatic Speech:** Genie's responses play immediately
+            3. **No Interruptions:** Audio completes without manual intervention
+            4. **Browser Friendly:** Works on Chrome, Edge, Firefox, Safari
             
-            **Troubleshooting:**
-            - Check your volume settings
-            - Make sure your browser allows audio
-            - Disable any ad blockers temporarily
-            - Try using Chrome or Edge for best compatibility
+            ✅ **Optimized For:**
+            - Children's learning experience
+            - Hands-free operation
+            - Continuous conversation flow
+            - Educational environments
+            
+            **🔧 If Audio Doesn't Play:**
+            - Make sure your browser volume is up
+            - Check that your browser allows autoplay
+            - Try refreshing the page and clicking "Test Voice"
+            - Use Chrome or Edge for best compatibility
+            - Disable ad blockers temporarily
+            
+            **🎯 Perfect For:**
+            - Classroom settings
+            - Home learning
+            - Speech practice
+            - Interactive storytelling
             """)
+    
+    # Show current audio status
+    if st.session_state.audio_enabled:
+        st.markdown("""
+        <div style='background: rgba(50,205,50,0.1); border: 1px solid rgba(50,205,50,0.3); 
+                    border-radius: 10px; padding: 1rem; margin: 1rem 0; text-align: center;'>
+            <strong style='color: #32CD32;'>🎵 Autoplay Audio System Active</strong><br>
+            <small style='color: #888;'>Genie will speak automatically after each response</small>
+        </div>
+        """, unsafe_allow_html=True)
     
     # Footer
     st.markdown("---")
     st.markdown("""
     <div style='text-align: center; color: #888; padding: 1rem;'>
-        🧞‍♂️ SpeakGenie - Making English learning magical for kids!<br>
-        <small>Enhanced with Immediate Auto-Play • Powered by AssemblyAI, Groq, and Google TTS</small>
+        🧞‍♂️ SpeakGenie - Autoplay Only Edition<br>
+        <small>Making English learning magical with seamless audio • Powered by AssemblyAI, Groq, and Google TTS</small>
     </div>
     """, unsafe_allow_html=True)
 
